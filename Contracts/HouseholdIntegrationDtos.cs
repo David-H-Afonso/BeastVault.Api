@@ -17,7 +17,8 @@ public sealed record HouseholdTokenRequest(
     string? RedirectUri,
     string? Code,
     string? CodeVerifier,
-    string? RefreshToken);
+    string? RefreshToken,
+    bool PersistentRefreshGrant = false);
 
 public sealed record HouseholdRevokeRequest(string Token, string? TokenTypeHint);
 
@@ -31,7 +32,8 @@ public sealed record HouseholdTokenResponse(
     int RefreshExpiresIn,
     string Scope,
     Guid ConnectionId,
-    HouseholdAccountDto Account);
+    HouseholdAccountDto Account,
+    bool PersistentRefreshGrant = false);
 
 public sealed record HouseholdMeResponse(
     Guid ConnectionId,

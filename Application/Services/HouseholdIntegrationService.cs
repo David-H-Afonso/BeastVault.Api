@@ -287,7 +287,7 @@ public sealed class HouseholdIntegrationService : IHouseholdIntegrationService
         }
 
         var familyId = Guid.NewGuid();
-        var issued = IssueTokenPair(code.Connection, familyId, now);
+        var issued = IssueTokenPair(code.Connection, familyId, now, persistent: request.PersistentRefreshGrant);
         code.Connection.LastUsedAt = now;
         code.Connection.UpdatedAt = now;
         await _db.SaveChangesAsync(cancellationToken);
@@ -336,23 +336,27 @@ public sealed class HouseholdIntegrationService : IHouseholdIntegrationService
             return InvalidGrant();
         }
 
-        var replacementId = Guid.NewGuid();
-        var issued = IssueTokenPair(current.Connection, current.FamilyId, now, replacementId);
-        await _db.SaveChangesAsync(cancellationToken);
-
-        var rotated = await _db.HouseholdRefreshTokens
-            .Where(item => item.Id == current.Id && item.RevokedAt == null && item.ReplacedByTokenId == null)
-            .ExecuteUpdateAsync(
-                update => update
-                    .SetProperty(item => item.RevokedAt, now)
-                    .SetProperty(item => item.ReplacedByTokenId, replacementId),
-                cancellationToken);
-
-        if (rotated != 1)
+        var persistent = request.PersistentRefreshGrant || current.ExpiresAt == DateTime.MaxValue;
+        var replacementId = persistent ? (Guid?)null : Guid.NewGuid();
+        if (persistent) current.ExpiresAt = DateTime.MaxValue;
+        var issued = IssueTokenPair(current.Connection, current.FamilyId, now, replacementId,
+            persistent, persistent ? request.RefreshToken : null);
+        if (!persistent)
         {
-            await RevokeFamilyAsync(current.FamilyId, now, cancellationToken);
-            await transaction.CommitAsync(cancellationToken);
-            return InvalidGrant();
+            await _db.SaveChangesAsync(cancellationToken);
+            var rotated = await _db.HouseholdRefreshTokens
+                .Where(item => item.Id == current.Id && item.RevokedAt == null && item.ReplacedByTokenId == null)
+                .ExecuteUpdateAsync(
+                    update => update
+                        .SetProperty(item => item.RevokedAt, now)
+                        .SetProperty(item => item.ReplacedByTokenId, replacementId),
+                    cancellationToken);
+            if (rotated != 1)
+            {
+                await RevokeFamilyAsync(current.FamilyId, now, cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+                return InvalidGrant();
+            }
         }
 
         current.Connection.LastUsedAt = now;
@@ -368,12 +372,14 @@ public sealed class HouseholdIntegrationService : IHouseholdIntegrationService
         HouseholdConnection connection,
         Guid familyId,
         DateTime now,
-        Guid? refreshTokenId = null)
+        Guid? refreshTokenId = null,
+        bool persistent = false,
+        string? existingRefreshToken = null)
     {
         var accessToken = CreateRandomToken(AccessTokenPrefix);
-        var refreshToken = CreateRandomToken(RefreshTokenPrefix);
+        var refreshToken = existingRefreshToken ?? CreateRandomToken(RefreshTokenPrefix);
         var accessExpiresAt = now.AddMinutes(_settings.AccessTokenMinutes);
-        var refreshExpiresAt = now.AddDays(_settings.RefreshTokenDays);
+        var refreshExpiresAt = persistent ? DateTime.MaxValue : now.AddDays(_settings.RefreshTokenDays);
 
         _db.HouseholdAccessTokens.Add(new HouseholdAccessToken
         {
@@ -383,14 +389,17 @@ public sealed class HouseholdIntegrationService : IHouseholdIntegrationService
             TokenHash = HashCredential(accessToken),
             ExpiresAt = accessExpiresAt
         });
-        _db.HouseholdRefreshTokens.Add(new HouseholdRefreshToken
+        if (existingRefreshToken is null)
         {
-            Id = refreshTokenId ?? Guid.NewGuid(),
-            ConnectionId = connection.Id,
-            FamilyId = familyId,
-            TokenHash = HashCredential(refreshToken),
-            ExpiresAt = refreshExpiresAt
-        });
+            _db.HouseholdRefreshTokens.Add(new HouseholdRefreshToken
+            {
+                Id = refreshTokenId ?? Guid.NewGuid(),
+                ConnectionId = connection.Id,
+                FamilyId = familyId,
+                TokenHash = HashCredential(refreshToken),
+                ExpiresAt = refreshExpiresAt
+            });
+        }
 
         return new IssuedTokenPair(accessToken, refreshToken, accessExpiresAt, refreshExpiresAt);
     }
@@ -404,10 +413,13 @@ public sealed class HouseholdIntegrationService : IHouseholdIntegrationService
             issued.AccessToken,
             Math.Max(0, (int)(issued.AccessExpiresAt - now).TotalSeconds),
             issued.RefreshToken,
-            Math.Max(0, (int)(issued.RefreshExpiresAt - now).TotalSeconds),
+            issued.RefreshExpiresAt == DateTime.MaxValue
+                ? checked(_settings.RefreshTokenDays * 86400)
+                : Math.Max(0, (int)(issued.RefreshExpiresAt - now).TotalSeconds),
             connection.GrantedScopes,
             connection.Id,
-            BuildAccount(connection.User));
+            BuildAccount(connection.User),
+            issued.RefreshExpiresAt == DateTime.MaxValue);
 
     private async Task RevokeConnectionAsync(
         Guid connectionId,

@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "productName": "Beast Vault API",
+  "baselineCommit": "c84e84621dde9d0841e737e92ec0043916dae897",
+  "tagPrefix": "",
+  "allowedTypes": ["feat", "fix", "refactor", "test", "docs", "chore", "build", "ci"],
+  "releaseBranches": ["main"],
+  "files": [
+    { "path": "BeastVault.Api.csproj", "format": "xml", "tags": { "Version": "semver", "AssemblyVersion": "assembly", "FileVersion": "assembly" } }
+  ]
+}

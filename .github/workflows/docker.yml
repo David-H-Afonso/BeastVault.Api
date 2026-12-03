@@ -1,40 +1,96 @@
-name: Build & Push API image
+name: API images and release
+
 on:
   push:
-    branches: [main, master]
+    branches: [main, 'ci/**']
+  workflow_dispatch:
 
-env:
-  REGISTRY: ghcr.io
-  IMAGE_NAME: beastvault-api
+permissions:
+  contents: read
+
+concurrency:
+  group: api-image-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  build:
+  quality:
+    uses: ./.github/workflows/validate.yml
+
+  preview-image:
+    name: Build preview image without publishing
+    if: startsWith(github.ref, 'refs/heads/ci/')
+    needs: quality
     runs-on: ubuntu-latest
-    permissions: { contents: read, packages: write }
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: false
+          outputs: type=cacheonly
 
-      - name: Lowercase owner
-        run: echo "OWNER_LC=$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')" >> $GITHUB_ENV
-
+  publish-image:
+    if: github.ref == 'refs/heads/main' && needs.quality.outputs.already_published != 'true'
+    needs: quality
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ env.OWNER_LC }}
+          registry: ghcr.io
+          username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-
+      - uses: docker/metadata-action@v5
+        id: meta
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/beastvault-api
+          tags: |
+            type=raw,value=${{ needs.quality.outputs.version }}
+            type=raw,value=latest
+            type=ref,event=branch
+            type=sha,format=long
+          labels: org.opencontainers.image.version=${{ needs.quality.outputs.version }}
       - uses: docker/build-push-action@v6
         with:
           context: .
-          file: ./Dockerfile # ⚠️ que coincida con el nombre que dejas en el repo
-          platforms: linux/amd64 # primero solo amd64; cuando pase, vuelve a multi-arch
+          platforms: linux/amd64
           push: true
-          tags: |
-            ${{ env.REGISTRY }}/${{ env.OWNER_LC }}/${{ env.IMAGE_NAME }}:latest
-            ${{ env.REGISTRY }}/${{ env.OWNER_LC }}/${{ env.IMAGE_NAME }}:sha-${{ github.sha }}
-          provenance: false
-          sbom: false
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  release:
+    needs: [quality, publish-image]
+    if: always() && github.ref == 'refs/heads/main' && needs.quality.result == 'success' && (needs.publish-image.result == 'success' || (needs.publish-image.result == 'skipped' && needs.quality.outputs.already_published == 'true'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Release the validated commit
         env:
-          BUILDKIT_PROGRESS: plain
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION_PUBLICATION_ALLOWED: 'true'
+        run: node scripts/versioning/release.mjs --publish

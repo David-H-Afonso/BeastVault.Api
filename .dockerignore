@@ -6,3 +6,14 @@ Dockerfile.*
 *.md
 bin
 obj
+**/bin
+**/obj
+**/.env
+**/.env.*
+**/appsettings.Local.json
+**/*.db
+**/*.db-*
+**/*.sqlite*
+**/*.lscache
+**/.tmp
+BeastVault.Api.Tests

@@ -1,0 +1,51 @@
+name: API validation
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_call:
+    outputs:
+      version:
+        value: ${{ jobs.validate.outputs.version }}
+      already_published:
+        value: ${{ jobs.validate.outputs.already_published }}
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      already_published: ${{ steps.version.outputs.already_published }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '9.0.x'
+      - name: Test versioning rules
+        run: node --test scripts/versioning/core.test.mjs scripts/versioning/release.test.mjs
+      - name: Validate every commit version in the range
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: node scripts/versioning/cli.mjs check-range --from "$BASE_SHA" --to "$HEAD_SHA"
+      - name: Restore and audit dependencies
+        run: dotnet restore BeastVault.Api.sln -p:NuGetAuditMode=all -p:NuGetAuditLevel=moderate -warnaserror:NU1902,NU1903,NU1904
+      - name: Build
+        run: dotnet build BeastVault.Api.sln --configuration Release --no-restore
+      - name: Test
+        run: dotnet test BeastVault.Api.Tests/BeastVault.Api.Tests.csproj --configuration Release --no-build
+      - name: Read the committed artifact version
+        id: version
+        run: |
+          node scripts/versioning/cli.mjs release-info | node -e "let s='';process.stdin.on('data',c=>s+=c).on('end',()=>{const v=JSON.parse(s);console.log('version='+v.version);console.log('already_published='+v.alreadyPublished)})" >> "$GITHUB_OUTPUT"

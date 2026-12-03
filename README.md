@@ -1,5 +1,7 @@
 # Beast Vault API
 
+[English](README.md) · [Español](README.es.md) · [Actions](https://github.com/David-H-Afonso/BeastVault.Api/actions) · [Releases](https://github.com/David-H-Afonso/BeastVault.Api/releases)
+
 A modern, local-first Pokémon collection management system that imports, stores, analyzes, and organizes Pokémon data from `.pk*` files across all game generations. Built with .NET 9 and designed for personal use with legitimately obtained Pokémon files.
 
 ## Tech Stack
@@ -7,7 +9,7 @@ A modern, local-first Pokémon collection management system that imports, stores
 - **.NET 9** - Modern C# runtime and framework
 - **ASP.NET Core** - Web API with minimal endpoints
 - **Entity Framework Core** - ORM with SQLite database
-- **PKHeX.Core** - Official Pokémon file parsing and validation
+- **PKHeX.Core** - Community-maintained Pokémon file parsing and validation
 - **SQLite** - Local database for fast, reliable storage
 - **Swagger/OpenAPI** - Interactive API documentation
 - **Docker** - Containerized deployment support
@@ -58,19 +60,13 @@ Use of this software is entirely at the user's own risk. The authors and contrib
 2. **Restore dependencies**
 
    ```bash
-   dotnet restore
+   dotnet restore BeastVault.Api.sln
    ```
 
-3. **Install Entity Framework tools**
-
-   ```bash
-   dotnet tool install --global dotnet-ef
-   ```
-
-4. **Setup database**
-   ```bash
-   dotnet ef database update
-   ```
+3. Set `JWT_SECRET_KEY` to a unique random signing key. Choose writable `BEASTVAULT_DB_PATH`
+   and `BEASTVAULT_POKEMON_PATH` values for the database and original files. Set
+   `CORS_ALLOWED_ORIGINS` to the exact browser origin in production. Startup
+   applies SQLite migrations. Keep these paths and their backups outside Git.
 
 ### Running Locally
 
@@ -85,7 +81,7 @@ Use of this software is entirely at the user's own risk. The authors and contrib
 2. **Run the application**
 
    ```bash
-   dotnet run
+   dotnet run --project BeastVault.Api.csproj --launch-profile https
    ```
 
 3. **Access the API**
@@ -95,21 +91,31 @@ Use of this software is entirely at the user's own risk. The authors and contrib
 #### Option 2: HTTP Only
 
 ```bash
-dotnet run --launch-profile http
+dotnet run --project BeastVault.Api.csproj --launch-profile http
 ```
 
 - Swagger UI: http://localhost:5111/swagger
 - API Base: http://localhost:5111
 
-### Building for Production
+### Build, test and publish
 
 ```bash
-# Build optimized release
-dotnet build -c Release
-
-# Publish self-contained application
-dotnet publish -c Release -o ./publish
+dotnet build BeastVault.Api.sln --configuration Release
+dotnet test BeastVault.Api.sln --configuration Release --no-build
+node scripts/versioning/cli.mjs install
 ```
+
+Node.js 22+ is required only for [commit versioning](scripts/versioning/README.md).
+Actions validate the commit range, test the API and publish the verified `main`
+HEAD as `ghcr.io/david-h-afonso/beastvault-api:<version>` and a GitHub release.
+Pushes to `ci/*` build an image without publishing it.
+
+Use the versioned image in the existing Compose project. The container listens on
+**8080** and keeps data under `/app/data`, `/app/pokemon` and `/app/assets`. Back up
+the SQLite database and original files before updating. For startup problems,
+check `/health`, the signing key and storage permissions. For integration
+problems, verify the exact callback URI. Report reproducible issues on
+[GitHub](https://github.com/David-H-Afonso/BeastVault.Api/issues).
 
 ## Project Structure
 
@@ -177,10 +183,12 @@ Vault account, review the requested scopes, and approve or deny. Approval uses t
 normal JWT only for `POST /api/integrations/household/v1/authorize`. Household then
 exchanges the one-time authorization code with PKCE S256 at `/token`.
 
-Integration access and rotating refresh tokens are separate opaque credentials.
-Only their SHA-256 hashes are persisted. Access tokens expire after 15 minutes and
-refresh tokens after 30 days by default. Refresh reuse revokes that connection's
-token family. `/revoke` is idempotent and `/me` reports the connected account.
+Integration access and refresh tokens are separate opaque credentials. Only their
+SHA-256 hashes are persisted. Access tokens expire after 15 minutes by default.
+Refresh tokens normally expire after 30 days and rotate; reuse of a replaced
+credential revokes its family. An updated Household can request a [persistent,
+revocable grant](docs/household-integration.md) on consent or valid renewal.
+`/revoke` is idempotent and `/me` reports the connected account.
 
 Allowed scopes are `profile.read`, `pokemon.read`, `pokemon.download`,
 `pokemon.favorite.write`, and `pokemon.notes.write`. Integration reads return narrow
@@ -193,7 +201,7 @@ Server configuration uses an exact redirect allowlist (no wildcards):
 
 ```text
 HOUSEHOLD_CLIENT_ID=household
-HOUSEHOLD_REDIRECT_URIS=https://household.example/api/integrations/callback/provider,http://localhost:5019/integrations/callback/provider
+HOUSEHOLD_REDIRECT_URIS=https://household.example/api/integrations/callback/beast-vault,http://localhost:5019/integrations/callback/beast-vault
 HOUSEHOLD_ACCESS_TOKEN_MINUTES=15
 HOUSEHOLD_REFRESH_TOKEN_DAYS=30
 HOUSEHOLD_AUTHORIZATION_CODE_MINUTES=5

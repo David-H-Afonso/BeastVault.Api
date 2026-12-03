@@ -93,6 +93,32 @@ public sealed class HouseholdIntegrationTests : IClassFixture<HouseholdApiFactor
     }
 
     [Fact]
+    public async Task PersistentRefresh_DoesNotExpireByTime_AndStillHonorsRevocation()
+    {
+        var user = await RegisterAsync(Unique("persistent"));
+        var pair = await ConnectAsync(user.Token);
+        var request = new HouseholdTokenRequest("refresh_token", "household", null, null, null, pair.RefreshToken, true);
+        var upgraded = await _client.PostAsJsonAsync("/api/integrations/household/v1/token", request);
+        var retry = await _client.PostAsJsonAsync("/api/integrations/household/v1/token", request);
+        upgraded.EnsureSuccessStatusCode();
+        retry.EnsureSuccessStatusCode();
+        var latest = (await retry.Content.ReadFromJsonAsync<HouseholdTokenResponse>(JsonOptions))!;
+        Assert.True(latest.PersistentRefreshGrant);
+        Assert.Equal(pair.RefreshToken, latest.RefreshToken);
+        Assert.NotEqual(pair.AccessToken, latest.AccessToken);
+        await using (var scope = _factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var stored = await db.HouseholdRefreshTokens.SingleAsync(token => token.ConnectionId == latest.ConnectionId);
+            Assert.Equal(DateTime.MaxValue, stored.ExpiresAt);
+        }
+
+        var revoked = await _client.PostAsJsonAsync("/api/integrations/household/v1/revoke", new HouseholdRevokeRequest(pair.RefreshToken, "refresh_token"));
+        Assert.Equal(HttpStatusCode.NoContent, revoked.StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await _client.PostAsJsonAsync("/api/integrations/household/v1/token", request)).StatusCode);
+    }
+
+    [Fact]
     public async Task IntegrationResponsesAreNarrow_WritesAreSplit_AndUserBDataIsNotReachable()
     {
         var userA = await RegisterAsync(Unique("user-a"));
