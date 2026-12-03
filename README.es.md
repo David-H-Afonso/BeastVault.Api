@@ -1,6 +1,6 @@
 # Beast Vault API
 
-[English](README.md) · [Español](README.es.md) · [Actions](https://github.com/David-H-Afonso/BeastVault.Api/actions) · [Versiones](https://github.com/David-H-Afonso/BeastVault.Api/releases)
+[English](README.md) · [Español](README.es.md) · [Cliente web](https://github.com/David-H-Afonso/BeastVault.Front) · [Actions](https://github.com/David-H-Afonso/BeastVault.Api/actions) · [Versiones](https://github.com/David-H-Afonso/BeastVault.Api/releases)
 
 Beast Vault es un gestor local para importar, consultar y organizar tus archivos
 Pokémon `.pk*` obtenidos legítimamente. La API ofrece búsquedas, etiquetas,
@@ -17,6 +17,8 @@ base y los archivos originales. `CORS_ALLOWED_ORIGINS` admite los orígenes
 exactos del navegador en producción. No guardes estas credenciales en Git.
 
 ```sh
+git clone https://github.com/David-H-Afonso/BeastVault.Api.git
+cd BeastVault.Api
 dotnet restore BeastVault.Api.sln
 dotnet run --project BeastVault.Api.csproj --launch-profile http
 ```

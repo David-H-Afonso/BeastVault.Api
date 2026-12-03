@@ -1,6 +1,6 @@
 # Beast Vault API
 
-[English](README.md) · [Español](README.es.md) · [Actions](https://github.com/David-H-Afonso/BeastVault.Api/actions) · [Releases](https://github.com/David-H-Afonso/BeastVault.Api/releases)
+[English](README.md) · [Español](README.es.md) · [Web client](https://github.com/David-H-Afonso/BeastVault.Front) · [Actions](https://github.com/David-H-Afonso/BeastVault.Api/actions) · [Releases](https://github.com/David-H-Afonso/BeastVault.Api/releases)
 
 A modern, local-first Pokémon collection management system that imports, stores, analyzes, and organizes Pokémon data from `.pk*` files across all game generations. Built with .NET 9 and designed for personal use with legitimately obtained Pokémon files.
 
