@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using BeastVault.Api.Application.Services;
 
 namespace BeastVault.Api.Helpers;
 
@@ -9,6 +10,9 @@ public static class HttpContextHelper
         var claim = context.User.FindFirst(ClaimTypes.NameIdentifier);
         return claim != null && int.TryParse(claim.Value, out var id) ? id : null;
     }
+
+    public static string? GetSessionId(this HttpContext context) =>
+        context.User.FindFirst(AuthService.SessionClaim)?.Value;
 
     public static bool IsAdmin(this HttpContext context) =>
         context.User.IsInRole("Admin");

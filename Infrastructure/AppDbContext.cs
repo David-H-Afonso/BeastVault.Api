@@ -18,6 +18,7 @@ namespace BeastVault.Api.Infrastructure
         public DbSet<PokemonBoxSlotEntity> PokemonBoxSlots => Set<PokemonBoxSlotEntity>();
         public DbSet<FileTagEntity> FileTags => Set<FileTagEntity>();
         public DbSet<User> Users => Set<User>();
+        public DbSet<UserSession> UserSessions => Set<UserSession>();
         public DbSet<UserPreference> UserPreferences => Set<UserPreference>();
         public DbSet<PokedexEntry> PokedexEntries => Set<PokedexEntry>();
         public DbSet<PokedexPokemon> PokedexPokemon => Set<PokedexPokemon>();
@@ -50,6 +51,16 @@ namespace BeastVault.Api.Infrastructure
         {
             b.Entity<User>().HasKey(x => x.Id);
             b.Entity<User>().HasIndex(x => x.Username).IsUnique();
+            b.Entity<User>().HasIndex(x => x.Email).IsUnique();
+
+            b.Entity<UserSession>().HasKey(x => x.Id);
+            b.Entity<UserSession>().Property(x => x.Id).HasMaxLength(64);
+            b.Entity<UserSession>().Property(x => x.Device).HasMaxLength(300);
+            b.Entity<UserSession>()
+                .HasOne(x => x.User)
+                .WithMany()
+                .HasForeignKey(x => x.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
 
             b.Entity<UserPreference>().HasKey(x => x.UserId);
             b.Entity<UserPreference>()

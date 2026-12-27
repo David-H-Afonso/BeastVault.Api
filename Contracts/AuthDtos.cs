@@ -15,9 +15,14 @@ public record UserDto(
     string Username,
     string Role,
     bool IsDefault,
-    DateTime CreatedAt);
+    DateTime CreatedAt,
+    string? Email = null);
 
-public record MeResponse(int UserId, string Username, string Role);
+public record UserSessionDto(string Id, string? Device, DateTime CreatedAt, DateTime LastUsedAt, bool IsCurrent);
+
+public record UpdateEmailRequest(string? Email);
+
+public record MeResponse(int UserId, string Username, string Role, string? Email = null);
 
 public record UpdatePasswordRequest(string? CurrentPassword, string NewPassword);
 

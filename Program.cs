@@ -132,6 +132,20 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
             IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtSettings.SecretKey)),
          ClockSkew = TimeSpan.Zero
          };
+        options.Events = new JwtBearerEvents
+        {
+            OnTokenValidated = async context =>
+            {
+                // Tokens issued before sessions existed carry no session and simply run out.
+                var sessionId = context.Principal?.FindFirst(AuthService.SessionClaim)?.Value;
+                if (sessionId is null) return;
+
+                var auth = context.HttpContext.RequestServices.GetRequiredService<IAuthService>();
+                if (!int.TryParse(context.Principal!.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value, out var userId)
+                    || !await auth.IsSessionActiveAsync(sessionId, userId))
+                    context.Fail("The session was closed.");
+            }
+        };
      })
     .AddScheme<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions, HouseholdIntegrationAuthenticationHandler>(
         HouseholdIntegrationDefaults.AuthenticationScheme, _ => { });
@@ -194,6 +208,15 @@ builder.Services.AddScoped<IHouseholdIntegrationService, HouseholdIntegrationSer
 builder.Services.AddRateLimiter(options =>
 {
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    // Behind the web container every request shares its address. These two headers are overwritten by the
+    // proxies on the way in, unlike X-Forwarded-For, which keeps whatever the client sent.
+    options.AddPolicy("login", context =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            new[] { "CF-Connecting-IP", "X-Real-IP" }.Select(header => context.Request.Headers[header].ToString())
+                .FirstOrDefault(address => address.Length > 0)
+                ?? context.Connection.RemoteIpAddress?.ToString()
+                ?? "unknown",
+            _ => new FixedWindowRateLimiterOptions { PermitLimit = 20, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
     options.AddFixedWindowLimiter("household-authorize", limiter =>
     {
         limiter.PermitLimit = 10;
@@ -235,6 +258,7 @@ builder.Services.AddRateLimiter(options =>
 });
 
 // Auth service
+builder.Services.AddSingleton<LoginThrottle>();
 builder.Services.AddScoped<IAuthService, AuthService>();
 
 // Pokedex service + HttpClient for PokeAPI

@@ -3,6 +3,7 @@ using BeastVault.Api.Contracts;
 using BeastVault.Api.Domain.Entities;
 using BeastVault.Api.Helpers;
 using BeastVault.Api.Application.Interfaces;
+using BeastVault.Api.Application.Services;
 
 namespace BeastVault.Api.Endpoints;
 
@@ -12,19 +13,25 @@ public static class AuthEndpoints
     {
         var anon = app.MapGroup("/auth").WithTags("Auth").AllowAnonymous();
 
-        anon.MapPost("/login", async (LoginRequest request, IAuthService authService) =>
+        anon.MapPost("/login", async (LoginRequest request, HttpContext ctx, IAuthService authService, LoginThrottle throttle) =>
         {
-            var result = await authService.LoginAsync(request.Username, request.Password);
+            if (string.IsNullOrWhiteSpace(request.Username)) return Results.Unauthorized();
+            if (!throttle.TryEnter(request.Username))
+                return Results.Json(new { message = "Too many attempts. Try again in a few minutes." }, statusCode: StatusCodes.Status429TooManyRequests);
+            var result = await authService.LoginAsync(request.Username, request.Password, ctx.Request.Headers.UserAgent);
             return result == null ? Results.Unauthorized() : Results.Ok(result);
-        }).WithName("Login");
+        }).WithName("Login").RequireRateLimiting("login");
 
-        anon.MapPost("/register", async (RegisterRequest request, IAuthService authService) =>
+        anon.MapPost("/register", async (RegisterRequest request, HttpContext ctx, IAuthService authService) =>
         {
+            if (string.IsNullOrWhiteSpace(request.Username) || string.IsNullOrEmpty(request.Password))
+                return Results.BadRequest(new { message = "Username and password are required" });
+
             var user = await authService.CreateUserAsync(request.Username, request.Password);
             if (user == null)
                 return Results.Conflict(new { message = "Username already exists" });
 
-            var loginResponse = await authService.LoginAsync(request.Username, request.Password);
+            var loginResponse = await authService.LoginAsync(request.Username, request.Password, ctx.Request.Headers.UserAgent);
             return loginResponse == null
                 ? Results.StatusCode(500)
                 : Results.Ok(loginResponse);
@@ -32,20 +39,51 @@ public static class AuthEndpoints
 
         var authed = app.MapGroup("/auth").WithTags("Auth").RequireAuthorization();
 
-        authed.MapGet("/me", (HttpContext ctx) =>
+        authed.MapGet("/me", async (HttpContext ctx, IAuthService authService) =>
+        {
+            var userId = ctx.GetUserId();
+            var user = userId == null ? null : await authService.GetUserAsync(userId.Value);
+            return user == null
+                ? Results.Unauthorized()
+                : Results.Ok(new MeResponse(user.Id, user.Username, user.Role.ToString(), user.Email));
+        }).WithName("Me");
+
+        authed.MapPut("/email", async (UpdateEmailRequest request, HttpContext ctx, IAuthService authService) =>
         {
             var userId = ctx.GetUserId();
             if (userId == null) return Results.Unauthorized();
-            var username = ctx.User.FindFirst(ClaimTypes.Name)?.Value ?? string.Empty;
-            var role = ctx.User.FindFirst(ClaimTypes.Role)?.Value ?? "Standard";
-            return Results.Ok(new MeResponse(userId.Value, username, role));
-        }).WithName("Me");
+            var error = await authService.UpdateEmailAsync(userId.Value, request.Email);
+            return error == null ? Results.Ok(new { message = "Email updated" }) : Results.BadRequest(new { message = error });
+        }).WithName("UpdateOwnEmail");
+
+        authed.MapPost("/logout", async (HttpContext ctx, IAuthService authService) =>
+        {
+            if (ctx.GetUserId() is { } userId && ctx.GetSessionId() is { } sessionId)
+                await authService.RevokeSessionAsync(userId, sessionId);
+            return Results.NoContent();
+        }).WithName("Logout");
+
+        authed.MapGet("/sessions", async (HttpContext ctx, IAuthService authService) =>
+            ctx.GetUserId() is { } userId
+                ? Results.Ok(await authService.GetSessionsAsync(userId, ctx.GetSessionId()))
+                : Results.Unauthorized()).WithName("GetSessions");
+
+        authed.MapDelete("/sessions/{id}", async (string id, HttpContext ctx, IAuthService authService) =>
+            ctx.GetUserId() is not { } userId ? Results.Unauthorized()
+                : await authService.RevokeSessionAsync(userId, id) ? Results.NoContent() : Results.NotFound()).WithName("RevokeSession");
+
+        authed.MapDelete("/sessions", async (HttpContext ctx, IAuthService authService) =>
+        {
+            if (ctx.GetUserId() is not { } userId) return Results.Unauthorized();
+            await authService.RevokeOtherSessionsAsync(userId, ctx.GetSessionId());
+            return Results.NoContent();
+        }).WithName("RevokeOtherSessions");
 
         authed.MapPut("/password", async (UpdatePasswordRequest request, HttpContext ctx, IAuthService authService) =>
         {
             var userId = ctx.GetUserId();
             if (userId == null) return Results.Unauthorized();
-            var success = await authService.UpdatePasswordAsync(userId.Value, request.CurrentPassword, request.NewPassword);
+            var success = await authService.UpdatePasswordAsync(userId.Value, request.CurrentPassword, request.NewPassword, ctx.GetSessionId());
             return success ? Results.Ok(new { message = "Password updated" }) : Results.BadRequest(new { message = "Invalid current password" });
         }).WithName("UpdatePassword");
 
@@ -84,6 +122,22 @@ public static class AuthEndpoints
             var users = await authService.GetAllUsersAsync();
             return Results.Ok(users);
         }).WithName("GetAllUsers");
+
+        admin.MapPost("/users", async (RegisterRequest request, IAuthService authService) =>
+        {
+            if (string.IsNullOrWhiteSpace(request.Username) || string.IsNullOrEmpty(request.Password))
+                return Results.BadRequest(new { message = "Username and password are required" });
+            var user = await authService.CreateUserAsync(request.Username, request.Password);
+            return user == null
+                ? Results.Conflict(new { message = "Username already exists" })
+                : Results.Ok(new UserDto(user.Id, user.Username, user.Role.ToString(), user.IsDefault, user.CreatedAt, user.Email));
+        }).WithName("AdminCreateUser");
+
+        admin.MapPut("/users/{id:int}/email", async (int id, UpdateEmailRequest request, IAuthService authService) =>
+        {
+            var error = await authService.UpdateEmailAsync(id, request.Email);
+            return error == null ? Results.Ok(new { message = "Email updated" }) : Results.BadRequest(new { message = error });
+        }).WithName("AdminUpdateEmail");
 
         admin.MapDelete("/users/{id:int}", async (int id, IAuthService authService) =>
         {

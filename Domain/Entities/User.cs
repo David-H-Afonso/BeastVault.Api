@@ -10,6 +10,8 @@ public class User
 {
     public int Id { get; set; }
     public string Username { get; set; } = string.Empty;
+    /// <summary>Optional second way to sign in, stored trimmed and in lower case.</summary>
+    public string? Email { get; set; }
     public string? PasswordHash { get; set; }
     public UserRole Role { get; set; } = UserRole.Standard;
     public bool IsDefault { get; set; } = false;

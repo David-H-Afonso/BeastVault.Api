@@ -1,5 +1,7 @@
 using System.IdentityModel.Tokens.Jwt;
+using System.Net.Mail;
 using System.Security.Claims;
+using System.Security.Cryptography;
 using System.Text;
 using BeastVault.Api.Configuration;
 using BeastVault.Api.Contracts;
@@ -14,6 +16,9 @@ namespace BeastVault.Api.Application.Services;
 
 public class AuthService : IAuthService
 {
+    public const string SessionClaim = "session_id";
+    private static readonly TimeSpan LastUsedPrecision = TimeSpan.FromHours(1);
+
     private readonly AppDbContext _context;
     private readonly JwtSettings _jwtSettings;
 
@@ -23,10 +28,11 @@ public class AuthService : IAuthService
         _jwtSettings = jwtSettings.Value;
     }
 
-    public async Task<LoginResponse?> LoginAsync(string username, string? password)
+    public async Task<LoginResponse?> LoginAsync(string usernameOrEmail, string? password, string? device)
     {
+        var name = usernameOrEmail.Trim().ToLower();
         var user = await _context.Users
-            .FirstOrDefaultAsync(u => u.Username.ToLower() == username.ToLower());
+            .FirstOrDefaultAsync(u => u.Username.ToLower() == name || u.Email == name);
 
         if (user == null)
             return null;
@@ -37,7 +43,21 @@ public class AuthService : IAuthService
                 return null;
         }
 
-        var token = GenerateAccessToken(user);
+        var now = DateTime.UtcNow;
+        var session = new UserSession
+        {
+            Id = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)),
+            UserId = user.Id,
+            Device = string.IsNullOrWhiteSpace(device) ? null : device[..Math.Min(device.Length, 300)],
+            CreatedAt = now,
+            LastUsedAt = now,
+            ExpiresAt = now.AddMinutes(_jwtSettings.AccessTokenMinutes)
+        };
+        _context.UserSessions.Add(session);
+        await _context.SaveChangesAsync();
+        await _context.UserSessions.Where(s => s.UserId == user.Id && s.ExpiresAt <= now).ExecuteDeleteAsync();
+
+        var token = GenerateAccessToken(user, session);
 
         return new LoginResponse(
             UserId: user.Id,
@@ -48,7 +68,8 @@ public class AuthService : IAuthService
 
     public async Task<User?> CreateUserAsync(string username, string password, UserRole role = UserRole.Standard)
     {
-        if (await _context.Users.AnyAsync(u => u.Username.ToLower() == username.ToLower()))
+        username = username.Trim();
+        if (username.Length == 0 || string.IsNullOrEmpty(password) || await IsNameTakenAsync(username, null))
             return null;
 
         var user = new User
@@ -67,7 +88,7 @@ public class AuthService : IAuthService
     public async Task<List<UserDto>> GetAllUsersAsync() =>
         await _context.Users
             .OrderBy(u => u.CreatedAt)
-            .Select(u => new UserDto(u.Id, u.Username, u.Role.ToString(), u.IsDefault, u.CreatedAt))
+            .Select(u => new UserDto(u.Id, u.Username, u.Role.ToString(), u.IsDefault, u.CreatedAt, u.Email))
             .ToListAsync();
 
     public async Task<bool> DeleteUserAsync(int id)
@@ -81,31 +102,98 @@ public class AuthService : IAuthService
         return true;
     }
 
-    public async Task<bool> UpdatePasswordAsync(int userId, string? currentPassword, string newPassword)
+    public async Task<bool> UpdatePasswordAsync(int userId, string? currentPassword, string newPassword, string? currentSessionId)
     {
+        if (string.IsNullOrEmpty(newPassword)) return false;
+
         var user = await _context.Users.FindAsync(userId);
         if (user == null) return false;
 
-        if (user.PasswordHash != null && !string.IsNullOrEmpty(currentPassword))
-        {
-            if (!VerifyPassword(currentPassword, user.PasswordHash))
-                return false;
-        }
+        if (user.PasswordHash != null
+            && (string.IsNullOrEmpty(currentPassword) || !VerifyPassword(currentPassword, user.PasswordHash)))
+            return false;
 
         user.PasswordHash = HashPassword(newPassword);
         await _context.SaveChangesAsync();
+        await RevokeOtherSessionsAsync(userId, currentSessionId);
         return true;
     }
 
     public async Task<bool> AdminResetPasswordAsync(int userId, string newPassword)
     {
+        if (string.IsNullOrEmpty(newPassword)) return false;
+
         var user = await _context.Users.FindAsync(userId);
         if (user == null) return false;
 
         user.PasswordHash = HashPassword(newPassword);
         await _context.SaveChangesAsync();
+        await RevokeOtherSessionsAsync(userId, null);
         return true;
     }
+
+    public async Task<User?> GetUserAsync(int userId) =>
+        await _context.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == userId);
+
+    public async Task<string?> UpdateEmailAsync(int userId, string? email)
+    {
+        var user = await _context.Users.FindAsync(userId);
+        if (user == null) return "User not found";
+
+        email = email?.Trim().ToLowerInvariant();
+        if (string.IsNullOrEmpty(email)) email = null;
+        else if (email.Length > 254 || !MailAddress.TryCreate(email, out var parsed) || parsed.Address != email)
+            return "Invalid email";
+        else if (await IsNameTakenAsync(email, userId))
+            return "Email already in use";
+
+        user.Email = email;
+        await _context.SaveChangesAsync();
+        return null;
+    }
+
+    // Usernames and emails share one namespace, so whatever is typed at sign-in means a single account.
+    private Task<bool> IsNameTakenAsync(string name, int? exceptUserId)
+    {
+        name = name.ToLower();
+        return _context.Users.AnyAsync(u => u.Id != exceptUserId && (u.Username.ToLower() == name || u.Email == name));
+    }
+
+    public async Task<bool> IsSessionActiveAsync(string sessionId, int userId)
+    {
+        var now = DateTime.UtcNow;
+        var session = await _context.UserSessions.AsNoTracking()
+            .Where(s => s.Id == sessionId && s.UserId == userId && s.ExpiresAt > now)
+            .Select(s => new { s.LastUsedAt })
+            .FirstOrDefaultAsync();
+        if (session is null) return false;
+
+        if (now - session.LastUsedAt > LastUsedPrecision)
+        {
+            await _context.UserSessions.Where(s => s.Id == sessionId)
+                .ExecuteUpdateAsync(s => s.SetProperty(x => x.LastUsedAt, now));
+        }
+        return true;
+    }
+
+    public Task<List<UserSessionDto>> GetSessionsAsync(int userId, string? currentSessionId)
+    {
+        var now = DateTime.UtcNow;
+        return _context.UserSessions.AsNoTracking()
+            .Where(s => s.UserId == userId && s.ExpiresAt > now)
+            .OrderByDescending(s => s.LastUsedAt)
+            .Select(s => new UserSessionDto(s.Id, s.Device,
+                DateTime.SpecifyKind(s.CreatedAt, DateTimeKind.Utc),
+                DateTime.SpecifyKind(s.LastUsedAt, DateTimeKind.Utc),
+                s.Id == currentSessionId))
+            .ToListAsync();
+    }
+
+    public async Task<bool> RevokeSessionAsync(int userId, string sessionId) =>
+        await _context.UserSessions.Where(s => s.UserId == userId && s.Id == sessionId).ExecuteDeleteAsync() > 0;
+
+    public Task RevokeOtherSessionsAsync(int userId, string? currentSessionId) =>
+        _context.UserSessions.Where(s => s.UserId == userId && s.Id != currentSessionId).ExecuteDeleteAsync();
 
     public async Task<bool> RenameUserAsync(int userId, string newUsername)
     {
@@ -114,11 +202,11 @@ public class AuthService : IAuthService
         var user = await _context.Users.FindAsync(userId);
         if (user == null) return false;
 
-        // Check if new username is already taken (case-insensitive)
-        if (await _context.Users.AnyAsync(u => u.Id != userId && u.Username.ToLower() == newUsername.ToLower()))
+        newUsername = newUsername.Trim();
+        if (await IsNameTakenAsync(newUsername, userId))
             return false;
 
-        user.Username = newUsername.Trim();
+        user.Username = newUsername;
         await _context.SaveChangesAsync();
         return true;
     }
@@ -177,23 +265,23 @@ public class AuthService : IAuthService
     public bool VerifyPassword(string password, string hash) =>
         BCrypt.Net.BCrypt.Verify(password, hash);
 
-    private string GenerateAccessToken(User user)
+    private string GenerateAccessToken(User user, UserSession session)
     {
         var tokenHandler = new JwtSecurityTokenHandler();
         var key = Encoding.UTF8.GetBytes(_jwtSettings.SecretKey);
-        var expires = DateTime.UtcNow.AddMinutes(_jwtSettings.AccessTokenMinutes);
 
         var claims = new List<Claim>
         {
             new(ClaimTypes.NameIdentifier, user.Id.ToString()),
             new(ClaimTypes.Name, user.Username),
-            new(ClaimTypes.Role, user.Role.ToString())
+            new(ClaimTypes.Role, user.Role.ToString()),
+            new(SessionClaim, session.Id)
         };
 
         var tokenDescriptor = new SecurityTokenDescriptor
         {
             Subject = new ClaimsIdentity(claims),
-            Expires = expires,
+            Expires = session.ExpiresAt,
             Issuer = _jwtSettings.Issuer,
             Audience = _jwtSettings.Audience,
             SigningCredentials = new SigningCredentials(
