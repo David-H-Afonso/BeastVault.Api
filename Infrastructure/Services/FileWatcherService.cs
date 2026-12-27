@@ -197,6 +197,14 @@ namespace BeastVault.Api.Infrastructure.Services
                 // Get all files in database
                 var allDbFiles = await _context.Files.ToListAsync();
 
+                // No file at all means the folder is not there (an unmounted disk), not that every file was deleted.
+                if (currentFileHashes.Count == 0 && allDbFiles.Count > 0)
+                {
+                    Console.WriteLine($"⚠️ No Pokemon files found in {_watchPath}; keeping the {allDbFiles.Count} records.");
+                    result.Errors.Add("No Pokemon files were found, so no record was removed.");
+                    return;
+                }
+
                 foreach (var dbFile in allDbFiles)
                 {
                     if (!currentFileHashes.Contains(dbFile.Sha256))
