@@ -22,8 +22,11 @@ public static class AuthEndpoints
             return result == null ? Results.Unauthorized() : Results.Ok(result);
         }).WithName("Login").RequireRateLimiting("login");
 
-        anon.MapPost("/register", async (RegisterRequest request, HttpContext ctx, IAuthService authService) =>
+        // Closed unless Auth:AllowRegistration is set: administrators create the accounts.
+        anon.MapPost("/register", async (RegisterRequest request, HttpContext ctx, IAuthService authService, IConfiguration configuration) =>
         {
+            if (!configuration.GetValue<bool>("Auth:AllowRegistration"))
+                return Results.Json(new { message = "Accounts are created by an administrator" }, statusCode: StatusCodes.Status403Forbidden);
             if (string.IsNullOrWhiteSpace(request.Username) || string.IsNullOrEmpty(request.Password))
                 return Results.BadRequest(new { message = "Username and password are required" });
 

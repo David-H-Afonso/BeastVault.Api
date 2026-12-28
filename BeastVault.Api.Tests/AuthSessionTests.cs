@@ -3,6 +3,8 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using BeastVault.Api.Application.Services;
 using BeastVault.Api.Contracts;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.Extensions.Configuration;
 using Xunit;
 
 namespace BeastVault.Api.Tests;
@@ -51,6 +53,19 @@ public sealed class AuthSessionTests(HouseholdApiFactory factory) : IClassFixtur
         (await anaClient.PutAsJsonAsync("/auth/email", new { email = "" })).EnsureSuccessStatusCode();
         Assert.Equal(HttpStatusCode.Unauthorized, (await LoginAsync(email, "1")).Status);
         Assert.Equal(HttpStatusCode.OK, (await LoginAsync(ana, "1")).Status);
+    }
+
+    [Fact]
+    public async Task Registration_is_closed_unless_it_is_enabled()
+    {
+        await using var closed = factory.WithWebHostBuilder(builder => builder.ConfigureAppConfiguration((_, configuration) =>
+            configuration.AddInMemoryCollection(new Dictionary<string, string?> { ["Auth:AllowRegistration"] = null })));
+        var name = Unique("out");
+
+        var response = await closed.CreateClient().PostAsJsonAsync("/auth/register", new { username = name, password = "1" });
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await LoginAsync(name, "1")).Status);
     }
 
     [Fact]

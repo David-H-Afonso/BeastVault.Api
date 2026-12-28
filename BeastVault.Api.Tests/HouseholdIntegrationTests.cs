@@ -500,6 +500,7 @@ public sealed class HouseholdApiFactory : WebApplicationFactory<Program>
             {
                 ["ConnectionStrings:Default"] = $"Data Source={_databasePath};Pooling=False",
                 ["BeastVault:SkipStartupScan"] = "true",
+                ["Auth:AllowRegistration"] = "true",
                 ["BeastVault:Storage:PokemonFilesPath"] = _pokemonPath,
                 ["HouseholdIntegration:ClientId"] = "household",
                 ["HouseholdIntegration:RedirectUris:0"] = RedirectForTests,
